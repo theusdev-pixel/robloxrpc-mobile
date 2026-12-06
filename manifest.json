@@ -1,13 +1,13 @@
 {
-  "name": "RobloxRPC Mobile v0.2.0 (Experimental)",
-  "description": "Auto-detect your linked Roblox account from the Discord client when available, with manual fallback. Public game presence, View Game and elapsed timer; no tokens.",
+  "name": "RobloxRPC Mobile v0.2.1 (Diagnostics)",
+  "description": "Roblox RPC with linked account detection and presence API diagnostics. Shows public presence type, without requesting credentials.",
   "authors": [
     {
       "name": "theusdev-pixel"
     }
   ],
   "main": "index.js",
-  "hash": "bb003864dd6e21f1c463837bc749d6a0ae065b75175879301f64ffcb0420f9ae",
+  "hash": "cfd01fe618f773f290efeec9c3690c60060620160924a8acf6c2f98c0664d442",
   "vendetta": {
     "icon": "ic_game_controller"
   }
