@@ -1,13 +1,13 @@
 {
-  "name": "RobloxRPC Mobile v0.3.1 (Made by Xay)",
-  "description": "Roblox game Rich Presence with a redesigned settings UI, live preview, automatic account detection, custom images and diagnostics.",
+  "name": "RobloxRPC Mobile v0.3.2 (Made by Xay)",
+  "description": "Roblox Rich Presence with linked-account detection, image proxy, automatic game art, purple fallback logo, custom HTTPS images and diagnostics.",
   "authors": [
     {
       "name": "Xay (theusdev-pixel)"
     }
   ],
   "main": "index.js",
-  "hash": "191322062dff5435a5ceaae0467725a00c21f571380a4899e051b2178e774301",
+  "hash": "dc0e1f8137ced406e1e798bf988c6391218abb37db128fe0dba2be98d58ded9f",
   "vendetta": {
     "icon": "ic_game_controller"
   }
