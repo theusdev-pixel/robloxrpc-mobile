@@ -1,13 +1,13 @@
 {
-  "name": "RobloxRPC Mobile v0.2.1 (Diagnostics)",
-  "description": "Roblox RPC with linked account detection and presence API diagnostics. Shows public presence type, without requesting credentials.",
+  "name": "RobloxRPC Mobile v0.3.1 (Made by Xay)",
+  "description": "Roblox game Rich Presence with a redesigned settings UI, live preview, automatic account detection, custom images and diagnostics.",
   "authors": [
     {
-      "name": "theusdev-pixel"
+      "name": "Xay (theusdev-pixel)"
     }
   ],
   "main": "index.js",
-  "hash": "cfd01fe618f773f290efeec9c3690c60060620160924a8acf6c2f98c0664d442",
+  "hash": "191322062dff5435a5ceaae0467725a00c21f571380a4899e051b2178e774301",
   "vendetta": {
     "icon": "ic_game_controller"
   }
