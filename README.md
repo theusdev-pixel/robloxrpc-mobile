@@ -1,51 +1,53 @@
-# RobloxRPC Mobile v0.2.0 — Linked Roblox account detection
+# RobloxRPC Mobile v0.3.1 — Xay Edition
 
-Experimental mobile Discord Rich Presence plugin (Vendetta/Revenge API).
+Experimental open-source Discord mobile plugin for Vendetta-compatible clients, adapted for Endcord and tested by a project user on **Endcord (Discord 356.11, ab2302f)**. Other client/build compatibility is not guaranteed.
 
-## New in v0.2.0
+**Made by Xay 💜** (`theusdev-pixel`) — original concept, mobile plugin project, and visual direction.
 
-- **Use Roblox account linked to Discord**: enabled by default.
-- Detects the Roblox ID/username from the Discord mobile client's `ConnectedAccountsStore.getAccounts()` when exposed by the client.
-- **Manual username or User ID fallback** when the linked account or store is unavailable.
-- Settings report whether the Discord connection was found and which identity source is active.
-- Keeps game name, public username (optional), **View Game** link, timer since first detection and 60-second polling from v0.1.
-- Uses only public Roblox APIs and the selected connection's **public ID**. No cookies, Discord tokens, passwords, OAuth credentials, or connection access tokens.
+## Features
 
-## Confirmed from source vs. unverified runtime
+- Detects the user's **own** Roblox account via Discord's `ConnectedAccountsStore`, when available. Manual Roblox username or User ID remains a fallback.
+- Reads only **publicly available Roblox presence** and shows the currently visible experience. It cannot bypass Roblox privacy settings.
+- Automatically sets the Discord game activity with the game's title, optional username, approximate elapsed time, and **View Game** button.
+- **New in 0.3.0:** automatically fetches the **game icon** from Roblox's thumbnail API and passes its external HTTPS image URL to Discord's Rich Presence.
+- Customizable activity name, second-line text, custom HTTPS image URL, image toggle, button toggle. `{game}` and `{user}` work in the second-line text.
+- Diagnostics for the public presence response and which image was selected.
+- **New in v0.3.1 — redesigned settings:** cards organized into Account, Live Preview, Appearance and collapsible Diagnostics; clean purple/dark design and live preview of your RPC while editing.
+- **Made by Xay 💜** displayed in the header, footer and plugin metadata.
 
-**Confirmed from open source:** Endcord's Vendetta API has `metro.findByStoreName` and the activity dispatcher; public Discord Mobile reverse-engineering includes a `ConnectedAccountsStore` with `getAccounts()`; Unbound also reads `ConnectedAccounts.getAccounts()` to identify linked Spotify accounts.
+## Setup
 
-**Not yet confirmed:** The `ConnectedAccounts` store and Roblox connection entry are available in *your* Discord 356.11 client; any client can keep Discord/Roblox requests alive in the background; Roblox or Discord APIs work identically on every client. No live client device test has been performed for v0.2.
+1. Upload `index.js` and `manifest.json` to the root of your existing `robloxrpc-mobile` repository, **replacing** the old files. Do not upload a second copy under another name.
+2. GitHub Pages must publish those files from `main` > `/ (root)`.
+3. In Endcord's Plugins section, refresh/refetch the installed plugin (or reinstall using the same Pages URL if needed).
+4. Open RobloxRPC's settings, keep **Use Roblox account linked to Discord** enabled if your linked Roblox identity is detected, and tap **Save and check presence** while Roblox is running.
+5. Under **Customize activity**, configure:
+   - **Activity name:** default `Roblox`
+   - **Custom second line:** empty uses `Player: @username` (when enabled); e.g. `Playing {game} as @{user}`
+   - **Automatically show game icon:** enabled by default
+   - **Custom HTTPS image URL:** optional, overrides the game icon
+   - **Show View Game button:** enabled by default
 
-**Important:** The official Discord API `GET /users/@me/connections` requires the `connections` OAuth2 scope for third-party applications; **this plugin does not call that endpoint or handle OAuth tokens**. It only reads the already-loaded store on the user's own client when available.
+The preview is illustrative until a game is detected and is not evidence that Discord accepts the image. The image URL and label may be accepted or ignored depending on the Discord client version. The **View Game** button may be visible to others but not on your own profile. The elapsed timer starts when the plugin first detects the game, not necessarily when you joined it.
 
-## Install
+## Privacy and security
 
-This ZIP contains source code, **not an already hosted plugin URL**:
+Only your public Roblox username/ID is used. This plugin does **not** read, ask for, store, or transmit Roblox or Discord authentication cookies, passwords, or tokens. Roblox API fetch calls use `credentials: "omit"`. Game metadata and thumbnails are fetched from Roblox APIs; the returned CDN image may then be loaded by Discord. If you enter a custom HTTPS image, the image host may receive a request when displayed. Never use private or credential-bearing image URLs.
 
-1. Create a new **public** GitHub repo (for example `robloxrpc-mobile`).
-2. Upload `index.js`, `manifest.json`, `README.md`, `LICENSE` from inside this ZIP to the **repository root**, not inside a subfolder.
-3. Settings > Pages > Deploy from a branch > `main` > `/ (root)`.
-4. Confirm `https://YOUR_USERNAME.github.io/robloxrpc-mobile/manifest.json` is accessible.
-5. In a compatible client, go to **Plugins > +** and enter `https://YOUR_USERNAME.github.io/robloxrpc-mobile/`.
-6. In plugin settings, leave **Use Roblox account linked to Discord** enabled. Optionally enter your username or ID as fallback and tap **Save and check presence**.
+Roblox's public presence can show `type=0` even while you are online when privacy visibility hides activity. You do not need to change your privacy settings to run the plugin, but hidden games cannot be identified by it. Android may suspend Discord while Roblox is foregrounded, stopping polling until Discord runs again.
 
-If Discord doesn't expose the linked account, use the manual identity setting.
+## Developer notes
 
-## Sources
+- Public presence: `POST https://presence.roblox.com/v1/presence/users`
+- Experience details: `GET https://games.roblox.com/v1/games?universeIds=...`
+- Public game icons: `GET https://thumbnails.roblox.com/v1/games/icons?universeIds=...&size=512x512&format=Png&isCircular=false`
+- Rich Presence: `LOCAL_ACTIVITY_UPDATE` with `assets.large_image` as HTTPS external URL. This depends on Discord client support.
+- The manifest SHA-256 **must match** the bytes of `index.js`, or Endcord may reject the update.
 
-- Endcord Vendetta API: https://github.com/Endcord/endcord-mobile/blob/next/bundle/src/core/vendetta/api.tsx
-- Discord mobile ConnectedAccountsStore reference: https://github.com/Wumpus-Central/discord-mobile-datamining/blob/main/discord_app/stores/ConnectedAccountsStore.tsx
-- Unbound example: https://github.com/marioparaschiv/unbound/blob/main/packages/plugins/spotify-listen-along/src/lib/session.ts
-- Discord current user connections endpoint: https://github.com/discord/discord-api-docs/blob/main/developers/resources/user.mdx
-- Roblox API rate limits: https://devforum.roblox.com/t/roblox-data-stewardship-principles-cookie-based-api-update/4579220
+## Credits
 
-## Privacy and limitations
-
-The linked Roblox connection is **not automatically proof that Roblox is currently running**: the game is checked separately via Roblox's public presence API. If the Roblox account's visibility settings hide the game, the RPC is cleared. The plugin doesn't bypass privacy settings. Its timer starts from first successful detection, not from Roblox's true session start.
-
-Only the Roblox account's ID/username is used; linked accounts from other platforms are **not transmitted**. The plugin will not inspect Discord session credentials or access tokens. Review code before installing. Android may suspend the client and its polling timer in the background.
+**Made by Xay 💜** — GitHub: https://github.com/theusdev-pixel.
 
 ## License
 
-MIT, see LICENSE. Independent project, not affiliated with Discord or Roblox.
+MIT. Independent community project; not affiliated with Discord or Roblox.
