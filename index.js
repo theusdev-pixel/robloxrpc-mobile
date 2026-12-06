@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   /*
-   * RobloxRPC Mobile v0.2.1 (presence diagnostics)
+   * RobloxRPC Mobile v0.3.1 (Xay Edition — polished settings)
    * Independent, opt-in, read-only integration with public Roblox APIs.
    * Requires a Vendetta-compatible runtime and Discord's LOCAL_ACTIVITY_UPDATE.
    * Does not read, transmit, or store Discord/Roblox credentials.
@@ -13,6 +13,7 @@
   const USER_API = "https://users.roblox.com";
   const PRESENCE_API = "https://presence.roblox.com";
   const GAMES_API = "https://games.roblox.com";
+  const THUMBNAILS_API = "https://thumbnails.roblox.com";
 
   const app = {
     enabled: false,
@@ -32,6 +33,7 @@
     lastCheck: 0,
     lastAttempt: 0,
     presenceProbe: "Not checked",
+    imageStatus: "Not checked",
   };
 
   function apiRef() {
@@ -56,6 +58,11 @@
       useLinkedRoblox: data.useLinkedRoblox !== false,
       showUsername: data.showUsername !== false,
       showElapsed: data.showElapsed !== false,
+      showGameIcon: data.showGameIcon !== false,
+      customImageUrl: String(data.customImageUrl || "").trim(),
+      showViewGame: data.showViewGame !== false,
+      rpcTitle: String(data.rpcTitle || "Roblox").trim().slice(0, 64),
+      customState: String(data.customState || "").trim().slice(0, 128),
     };
   }
 
@@ -85,6 +92,7 @@
     app.gameUniverseId = null;
     app.startedAt = null;
     app.gameInfo = null;
+    app.imageStatus = "No active game";
     activityUpdate(null);
   }
 
@@ -217,22 +225,44 @@
     const value = {
       name: String(game?.name || fallbackTitle || "Unknown Roblox experience").slice(0, 128),
       placeId: Number.isSafeInteger(placeId) && placeId > 0 ? placeId : null,
+      imageUrl: null,
     };
+    // Roblox's public thumbnail endpoint returns a CDN URL for the game icon.
+    // This is best-effort; image failures must never stop the RPC itself.
+    try {
+      const data = await fetchJson(`${THUMBNAILS_API}/v1/games/icons?universeIds=${encodeURIComponent(key)}&size=512x512&format=Png&isCircular=false`);
+      const item = Array.isArray(data?.data) ? data.data.find(v => Number(v?.targetId) === Number(universeId)) || data.data[0] : null;
+      const url = String(item?.imageUrl || "");
+      if (/^https:\/\/(?:[a-z0-9-]+\.)*rbxcdn\.com\//i.test(url)) value.imageUrl = url;
+    } catch (err) {
+      logError("Roblox icon unavailable; RPC will continue", err);
+    }
     app.gameCache.set(key, value);
     return value;
   }
 
   function gameActivity(account, game, options) {
-    const buttons = game.placeId ? ["View Game"] : undefined;
+    const buttons = options.showViewGame && game.placeId ? ["View Game"] : undefined;
     const gameUrl = game.placeId ? `https://www.roblox.com/games/${game.placeId}/` : null;
+    // A custom HTTPS URL takes priority. When none is provided, use Roblox's game icon.
+    const customImage = /^https:\/\/\S{1,500}$/i.test(options.customImageUrl) ? options.customImageUrl : null;
+    const picture = customImage || (options.showGameIcon ? game.imageUrl : null);
+    const defaultState = options.showUsername ? `Player: @${account.name}` : "Playing on Roblox";
+    const state = options.customState ? options.customState
+      .replace(/\{game\}/gi, game.name)
+      .replace(/\{user\}/gi, options.showUsername ? account.name : "Roblox player")
+      .slice(0, 128) : defaultState;
+    app.imageStatus = picture ? (customImage ? "Custom image selected" : "Roblox game icon selected")
+      : options.showGameIcon ? "Game icon unavailable" : "Image disabled";
     return {
       application_id: "0",
-      name: "Roblox",
+      name: options.rpcTitle || "Roblox",
       type: 0,
       flags: 1,
       details: game.name,
-      state: options.showUsername ? `Player: @${account.name}` : "Playing on Roblox",
+      state,
       timestamps: options.showElapsed && app.startedAt ? { start: app.startedAt } : undefined,
+      assets: picture ? { large_image: picture, large_text: game.name } : undefined,
       buttons,
       metadata: buttons ? { button_urls: [gameUrl] } : undefined,
     };
@@ -345,17 +375,25 @@
     }
   }
 
-  function applyConfig(identity, showUsername, showElapsed, useLinkedRoblox) {
+  function applyConfig(identity, showUsername, showElapsed, useLinkedRoblox, appearance = {}) {
     const trimmed = String(identity).trim();
     // Manual field is optional when using linked account detection.
     const error = trimmed ? validIdentity(trimmed) : (useLinkedRoblox ? "" : "Enter your Roblox username or User ID.");
     if (error) return error;
+    if (appearance.customImageUrl && !/^https:\/\/\S{1,500}$/i.test(String(appearance.customImageUrl).trim())) {
+      return "Custom image must be a valid HTTPS URL (max 500 characters).";
+    }
     const data = storage();
     const changed = data.identity !== trimmed || (data.useLinkedRoblox !== false) !== Boolean(useLinkedRoblox);
     data.identity = trimmed;
     data.showUsername = Boolean(showUsername);
     data.showElapsed = Boolean(showElapsed);
     data.useLinkedRoblox = Boolean(useLinkedRoblox);
+    data.showGameIcon = Boolean(appearance.showGameIcon);
+    data.customImageUrl = String(appearance.customImageUrl || "").trim();
+    data.showViewGame = Boolean(appearance.showViewGame);
+    data.rpcTitle = String(appearance.rpcTitle || "Roblox").trim().slice(0, 64);
+    data.customState = String(appearance.customState || "").trim().slice(0, 128);
     app.generation++;
     if (changed) {
       app.accountKey = "";
@@ -371,63 +409,301 @@
     return "";
   }
 
+  // Discord-style settings built from React Native primitives only, so no
+  // extra libraries or Endcord-specific components are required.
   function Settings() {
     const common = apiRef().metro?.common || {};
     const React = common.React || globalThis.React;
     const RN = common.ReactNative;
     if (!React || !RN) return null;
     const { createElement: h, useState, useEffect } = React;
-    const { View, Text, TextInput, Pressable, ScrollView, Switch } = RN;
+    const { View, Text, TextInput, Pressable, ScrollView, Switch, Image } = RN;
     const initial = config();
     const [identity, setIdentity] = useState(initial.identity);
     const [useLinkedRoblox, setUseLinkedRoblox] = useState(initial.useLinkedRoblox);
     const [showUsername, setShowUsername] = useState(initial.showUsername);
     const [showElapsed, setShowElapsed] = useState(initial.showElapsed);
-    const [validation, setValidation] = useState("");
-    const [revision, setRevision] = useState(0);
+    const [showGameIcon, setShowGameIcon] = useState(initial.showGameIcon);
+    const [customImageUrl, setCustomImageUrl] = useState(initial.customImageUrl);
+    const [showViewGame, setShowViewGame] = useState(initial.showViewGame);
+    const [rpcTitle, setRpcTitle] = useState(initial.rpcTitle);
+    const [customState, setCustomState] = useState(initial.customState);
+    const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+    const [feedback, setFeedback] = useState("");
+    // The status card and elapsed preview stay up to date while this screen is open.
+    const [, setRevision] = useState(0);
     useEffect(() => {
-      const id = setInterval(() => setRevision(n => n + 1), 1500);
+      const id = setInterval(() => setRevision(value => value + 1), 2000);
       return () => clearInterval(id);
     }, []);
 
-    const label = (content, size = 14, color = "#eeeeee") => h(Text, { style: { color, fontSize: size, marginBottom: 8 } }, content);
-    const toggle = (text, value, onChange) => h(View, { style: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginVertical: 8 } },
-      h(Text, { style: { color: "#eeeeee", fontSize: 14, flex: 1 } }, text),
-      h(Switch, { value, onValueChange: onChange }));
-    const button = (title, onPress) => h(Pressable, {
-      onPress,
-      style: { backgroundColor: "#5865F2", borderRadius: 8, padding: 12, alignItems: "center", marginTop: 12 },
-    }, label(title, 15, "#ffffff"));
-
-    return h(ScrollView, { contentContainerStyle: { padding: 18, gap: 6, paddingBottom: 40 } },
-      label("RobloxRPC Mobile", 21),
-      label("Reads only the public ID of your own linked Roblox connection. No Discord or Roblox tokens are accessed.", 12, "#bdbdc5"),
-      toggle("Use Roblox account linked to Discord", useLinkedRoblox, setUseLinkedRoblox),
-      label("Manual Roblox username or User ID (fallback)", 14),
-      h(TextInput, {
-        value: identity,
-        onChangeText: setIdentity,
-        placeholder: "Optional if linked; e.g. builderman or 156",
-        placeholderTextColor: "#9b9ba5",
-        autoCapitalize: "none",
-        autoCorrect: false,
-        style: { backgroundColor: "#25252a", color: "#ffffff", padding: 12, borderRadius: 8, marginBottom: 8 },
+    const color = {
+      background: "#101118", surface: "#1B1D29", mutedSurface: "#252736",
+      stroke: "#323447", white: "#F5F4FA", muted: "#ABAABD",
+      purple: "#A394FF", purpleDark: "#6453DD", green: "#52E3A2",
+      red: "#FF9AA8", yellow: "#F5D389",
+    };
+    const tx = (text, style = {}) => h(Text, {
+      style: { color: color.white, fontSize: 14, ...style },
+    }, String(text));
+    const panel = (...children) => h(View, {
+      style: {
+        backgroundColor: color.surface, borderRadius: 18, borderWidth: 1,
+        borderColor: color.stroke, padding: 16, marginTop: 10,
+      },
+    }, ...children.filter(Boolean));
+    const section = (eyebrow, title, subtitle) => h(View, { style: { marginTop: 23, marginBottom: 1 } },
+      tx(eyebrow.toUpperCase(), {
+        color: color.purple, fontSize: 10, fontWeight: "800", letterSpacing: 2, marginBottom: 5,
       }),
-      toggle("Show my Roblox username on Discord", showUsername, setShowUsername),
-      toggle("Show time since the game was detected", showElapsed, setShowElapsed),
-      button("Save and check presence", () => setValidation(applyConfig(identity, showUsername, showElapsed, useLinkedRoblox))),
-      validation ? label(validation, 12, "#fca5a5") : null,
-      label("Status: " + app.status, 13, "#93c5fd"),
-      label("Presence API diagnostics: " + app.presenceProbe, 12, "#fde68a"),
-      label("Codes: 0=offline/hidden, 1=online, 2=in game, 3=studio", 12, "#bdbdc5"),
-      label("Discord connection: " + app.linkedConnectionStatus, 12, "#bdbdc5"),
-      app.accountSource ? label("Identity source: " + app.accountSource, 12, "#bdbdc5") : null,
-      app.error ? label("Details: " + app.error, 12, "#fca5a5") : null,
-      app.account ? label("Roblox account: @" + app.account.name + " (ID: " + app.account.id + ")", 12, "#bdbdc5") : null,
-      app.lastAttempt ? label("Last attempt: " + new Date(app.lastAttempt).toLocaleTimeString(), 12, "#bdbdc5") : null,
-      app.lastCheck ? label("Last successful presence reply: " + new Date(app.lastCheck).toLocaleTimeString(), 12, "#bdbdc5") : null,
-      label("Checks every 60 seconds while Discord is running. Game visibility follows Roblox privacy. Playtime starts at detection. The Discord mobile connection module may not be exposed on this build.", 12, "#bdbdc5"),
-      label("Note: the activity appears on your Discord profile when your client supports LOCAL_ACTIVITY_UPDATE. The View Game button is visible to others where supported.", 12, "#bdbdc5")
+      tx(title, { fontSize: 18, fontWeight: "800", marginBottom: 4 }),
+      subtitle ? tx(subtitle, { fontSize: 12, color: color.muted, lineHeight: 17 }) : null,
+    );
+    const input = (title, value, onChange, hint, placeholder, maxLength, opts = {}) => h(View, {
+      style: { marginTop: 12 },
+    },
+      tx(title, { fontSize: 13, fontWeight: "700", marginBottom: 7 }),
+      h(TextInput, {
+        value, onChangeText: next => { onChange(next); setFeedback(""); },
+        maxLength, placeholder, placeholderTextColor: "#818093",
+        autoCorrect: false, autoCapitalize: "none",
+        selectionColor: color.purple,
+        style: {
+          minHeight: 47, paddingHorizontal: 13, paddingVertical: 10,
+          borderRadius: 11, color: color.white, backgroundColor: color.mutedSurface,
+          borderWidth: 1, borderColor: color.stroke, fontSize: 14,
+        }, ...opts,
+      }),
+      hint ? tx(hint, { color: color.muted, fontSize: 11, lineHeight: 16, marginTop: 6 }) : null,
+    );
+    const toggle = (title, hint, value, setter) => h(View, {
+      style: { flexDirection: "row", alignItems: "center", minHeight: 63, marginTop: 7 },
+    },
+      h(View, { style: { flex: 1, paddingRight: 10 } },
+        tx(title, { fontSize: 13, fontWeight: "700" }),
+        hint ? tx(hint, { color: color.muted, fontSize: 11, marginTop: 4, lineHeight: 16 }) : null,
+      ),
+      h(Switch, {
+        value, onValueChange: next => { setter(next); setFeedback(""); },
+        trackColor: { false: "#474859", true: color.purpleDark },
+        thumbColor: value ? "#E8E2FF" : "#C1C1C9",
+      }),
+    );
+    const line = () => h(View, { style: { height: 1, backgroundColor: color.stroke, marginVertical: 7 } });
+    const metric = (caption, value, valueColor) => h(View, {
+      style: { paddingVertical: 6, flexDirection: "row", alignItems: "flex-start" },
+    },
+      tx(caption, { fontSize: 12, color: color.muted, width: "40%" }),
+      tx(value, { fontSize: 12, color: valueColor || color.white, flex: 1, lineHeight: 18 }),
+    );
+
+    const hasGame = !!app.gameInfo;
+    const activeGame = app.gameInfo?.name || "Your current experience";
+    const activeUser = app.account?.name || (/^[a-zA-Z0-9_]{3,20}$/.test(identity) ? identity : "your_username");
+    const secondary = customState.trim()
+      ? customState.trim().replace(/\{game\}/gi, activeGame)
+        .replace(/\{user\}/gi, showUsername ? activeUser : "Roblox player")
+      : (showUsername ? `Player: @${activeUser}` : "Playing on Roblox");
+    const previewImage = /^https:\/\/\S{1,500}$/i.test(customImageUrl.trim())
+      ? customImageUrl.trim()
+      : (showGameIcon ? app.gameInfo?.imageUrl : null);
+    let elapsed = "Timer starts when a game is detected";
+    if (showElapsed && hasGame && app.startedAt) {
+      const seconds = Math.max(0, Math.floor((Date.now() - app.startedAt) / 1000));
+      elapsed = `${Math.floor(seconds / 3600)}:${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")} elapsed`;
+    }
+    const isDetected = !!app.gameInfo && !!app.account;
+
+    const save = () => {
+      const error = applyConfig(identity, showUsername, showElapsed, useLinkedRoblox, {
+        showGameIcon, customImageUrl, showViewGame, rpcTitle, customState,
+      });
+      setFeedback(error ? `Error: ${error}` : "Settings saved. Checking Roblox presence…");
+    };
+
+    return h(ScrollView, {
+      style: { backgroundColor: color.background },
+      keyboardShouldPersistTaps: "handled",
+      contentContainerStyle: { paddingHorizontal: 16, paddingTop: 22, paddingBottom: 56 },
+    },
+      // A distinct header, creator credit and release badge.
+      h(View, { style: { flexDirection: "row", alignItems: "center", marginBottom: 6 } },
+        h(View, { style: {
+          width: 54, height: 54, borderRadius: 17, alignItems: "center",
+          justifyContent: "center", backgroundColor: color.purpleDark, marginRight: 12,
+        } }, tx("R", { fontSize: 30, fontWeight: "900", color: "#FFFFFF" })),
+        h(View, { style: { flex: 1 } },
+          tx("RobloxRPC", { fontSize: 23, fontWeight: "900", letterSpacing: -0.5 }),
+          tx("MADE BY XAY 💜", {
+            color: color.purple, fontSize: 11, fontWeight: "800", letterSpacing: 1,
+            marginTop: 3,
+          }),
+        ),
+        h(View, { style: {
+          paddingHorizontal: 10, paddingVertical: 7, borderRadius: 20,
+          backgroundColor: color.mutedSurface,
+        } }, tx("v0.3.1", { fontSize: 11, fontWeight: "800", color: color.purple })),
+      ),
+      tx("Make your Roblox activity look exactly how you want on Discord.", {
+        color: color.muted, fontSize: 13, lineHeight: 19, marginTop: 8,
+      }),
+
+      // Prominent, live-updating status: account found vs. actually in a game.
+      h(View, { style: {
+        backgroundColor: "#202439", borderRadius: 12, padding: 12, marginTop: 18,
+        flexDirection: "row", alignItems: "center",
+      } },
+        h(View, { style: {
+          width: 9, height: 9, borderRadius: 5,
+          backgroundColor: isDetected ? color.green : color.yellow, marginRight: 10,
+        } }),
+        h(View, { style: { flex: 1 } },
+          tx(isDetected ? "RPC ONLINE" : "WAITING FOR A VISIBLE GAME", {
+            fontSize: 11, color: isDetected ? color.green : color.yellow,
+            fontWeight: "800", letterSpacing: 0.5,
+          }),
+          tx(app.status, { fontSize: 12, color: color.muted, marginTop: 3 }),
+        ),
+      ),
+
+      section("01 • Live preview", "Your Rich Presence", "Changes below appear here instantly; save to apply them."),
+      panel(
+        h(View, { style: { flexDirection: "row", alignItems: "center", marginBottom: 15 } },
+          tx("DISCORD PREVIEW", {
+            fontSize: 10, fontWeight: "800", letterSpacing: 1.3,
+            color: color.muted, flex: 1,
+          }),
+          h(View, { style: {
+            backgroundColor: "#30334A", paddingHorizontal: 9, paddingVertical: 5,
+            borderRadius: 7,
+          } }, tx(hasGame ? "LIVE DATA" : "PREVIEW", {
+            color: hasGame ? color.green : color.purple, fontSize: 10, fontWeight: "800",
+          })),
+        ),
+        h(View, { style: { flexDirection: "row", alignItems: "center" } },
+          h(View, { style: {
+            width: 72, height: 72, borderRadius: 14, backgroundColor: "#2C2F43",
+            overflow: "hidden", alignItems: "center", justifyContent: "center", marginRight: 13,
+          } },
+            (Image && previewImage)
+              ? h(Image, {
+                  source: { uri: previewImage },
+                  resizeMode: "cover",
+                  style: { width: 72, height: 72 },
+                })
+              : tx("R", { fontSize: 37, fontWeight: "900", color: color.purple }),
+          ),
+          h(View, { style: { flex: 1 } },
+            tx((rpcTitle || "Roblox").slice(0, 64), {
+              fontSize: 16, fontWeight: "800", marginBottom: 4,
+            }),
+            tx(activeGame, { fontSize: 13, color: color.white, marginBottom: 3 }),
+            tx(secondary.slice(0, 128), { fontSize: 12, color: color.muted }),
+            showElapsed ? tx(elapsed, {
+              fontSize: 11, color: hasGame ? color.green : color.muted, marginTop: 5,
+            }) : null,
+          ),
+        ),
+        showViewGame ? h(View, {
+          style: {
+            borderWidth: 1, borderColor: color.stroke, borderRadius: 10,
+            alignItems: "center", paddingVertical: 10, marginTop: 15,
+          },
+        }, tx("View Game  ↗", { fontSize: 13, fontWeight: "800" })) : null,
+      ),
+
+      section("02 • Account", "Roblox account", "Automatic identification using the account connected to Discord."),
+      panel(
+        toggle("Detect linked Roblox account", "Use your public Roblox identity from Discord's connections.", useLinkedRoblox, setUseLinkedRoblox),
+        line(),
+        input("Manual username or User ID", identity, setIdentity,
+          "Used only if the linked account cannot be found.", "e.g. builderman", 24),
+        h(View, { style: { marginTop: 10 } },
+          metric("Current account", app.account ? `@${app.account.name}` : "Not detected yet", app.account ? color.green : color.muted),
+          metric("Identity source", app.accountSource || "Waiting", color.purple),
+        ),
+      ),
+
+      section("03 • Appearance", "Customize activity", "Adjust the text, artwork and buttons people see."),
+      panel(
+        input("Activity title", rpcTitle, setRpcTitle,
+          "The main name, usually Roblox.", "Roblox", 64),
+        input("Second line", customState, setCustomState,
+          "Optional. Use {game} or {user}. Leave empty for the default.",
+          "Player: @{user}", 128),
+        line(),
+        toggle("Show Roblox username", "Display your username on your activity.", showUsername, setShowUsername),
+        toggle("Show elapsed time", "Start counting from the first game detection.", showElapsed, setShowElapsed),
+        line(),
+        toggle("Automatic game icon", "Use the artwork from Roblox when available.", showGameIcon, setShowGameIcon),
+        input("Custom image URL", customImageUrl, setCustomImageUrl,
+          "Optional HTTPS image. Overrides the automatic game icon.",
+          "https://example.com/cover.png", 500, { keyboardType: "url" }),
+        line(),
+        toggle("View Game button", "Link to the experience's public Roblox page.", showViewGame, setShowViewGame),
+      ),
+
+      // Primary action is visually distinct from the controls.
+      h(Pressable, {
+        onPress: save,
+        accessibilityRole: "button", accessibilityLabel: "Save and check Roblox presence",
+        style: {
+          borderRadius: 14, backgroundColor: color.purpleDark,
+          minHeight: 54, justifyContent: "center", alignItems: "center", marginTop: 22,
+          paddingHorizontal: 14,
+        },
+      }, tx("Save & check presence  ↗", {
+        fontSize: 15, fontWeight: "800", color: "#FFFFFF",
+      })),
+      feedback ? h(View, { style: { marginTop: 10 } }, tx(feedback, {
+        color: feedback.startsWith("Error:") ? color.red : color.green,
+        fontSize: 12, lineHeight: 18,
+      })) : null,
+
+      section("04 • Technical", "Connection details", "Diagnostics are optional and hidden by default."),
+      panel(
+        h(Pressable, {
+          onPress: () => setDiagnosticsOpen(value => !value),
+          accessibilityRole: "button",
+          accessibilityLabel: diagnosticsOpen ? "Hide diagnostics" : "Show diagnostics",
+          style: { flexDirection: "row", alignItems: "center", paddingVertical: 3 },
+        },
+          h(View, { style: { flex: 1 } },
+            tx("Presence diagnostics", { fontSize: 14, fontWeight: "800" }),
+            tx("Roblox API • Discord connection • Image", {
+              color: color.muted, fontSize: 11, marginTop: 5,
+            }),
+          ),
+          tx(diagnosticsOpen ? "▲" : "▼", { fontSize: 13, color: color.purple }),
+        ),
+        diagnosticsOpen ? h(View, { style: { marginTop: 10 } },
+          line(),
+          metric("Presence API", app.presenceProbe, color.yellow),
+          metric("Status", app.status),
+          metric("Discord connection", app.linkedConnectionStatus),
+          metric("RPC image", app.imageStatus),
+          metric("User ID", app.account ? String(app.account.id) : "Not available"),
+          metric("Last attempt", app.lastAttempt ? new Date(app.lastAttempt).toLocaleTimeString() : "Not checked"),
+          metric("Last success", app.lastCheck ? new Date(app.lastCheck).toLocaleTimeString() : "Not checked"),
+          app.error ? metric("Error", app.error, color.red) : null,
+          tx("Presence codes: 0 offline/hidden, 1 online, 2 in game, 3 studio.", {
+            color: color.muted, fontSize: 11, lineHeight: 17, marginTop: 13,
+          }),
+        ) : null,
+      ),
+
+      h(View, { style: { alignItems: "center", marginTop: 30, paddingHorizontal: 16 } },
+        tx("MADE BY XAY 💜", {
+          fontSize: 12, fontWeight: "900", letterSpacing: 2, color: color.purple,
+        }),
+        tx("RobloxRPC Mobile • Open source • Unofficial", {
+          fontSize: 11, color: color.muted, textAlign: "center", marginTop: 7,
+        }),
+        tx("Only public Roblox presence is used. Android may pause updates in the background.", {
+          fontSize: 11, color: color.muted, textAlign: "center", marginTop: 10,
+          lineHeight: 16,
+        }),
+      ),
     );
   }
 
