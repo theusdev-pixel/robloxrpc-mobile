@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   /*
-   * RobloxRPC Mobile v0.2.0 (experimental)
+   * RobloxRPC Mobile v0.2.1 (presence diagnostics)
    * Independent, opt-in, read-only integration with public Roblox APIs.
    * Requires a Vendetta-compatible runtime and Discord's LOCAL_ACTIVITY_UPDATE.
    * Does not read, transmit, or store Discord/Roblox credentials.
@@ -30,6 +30,8 @@
     status: "Not configured",
     error: "",
     lastCheck: 0,
+    lastAttempt: 0,
+    presenceProbe: "Not checked",
   };
 
   function apiRef() {
@@ -264,6 +266,7 @@
 
     const gen = app.generation;
     app.requestBusy = true;
+    app.lastAttempt = Date.now();
     app.error = "";
     app.status = selected.source === "linked" ? "Checking linked Roblox account…" : "Checking Roblox…";
     try {
@@ -284,11 +287,39 @@
       });
       if (!isCurrent(gen, key)) return;
       app.lastCheck = Date.now();
-      const presence = result?.userPresences?.find(item => Number(item.userId) === app.account.id) || null;
-      const universeId = presence?.userPresenceType === 2 ? Number(presence.universeId) : null;
-      if (!Number.isSafeInteger(universeId) || universeId <= 0) {
+      const presence = Array.isArray(result?.userPresences)
+        ? result.userPresences.find(item => Number(item?.userId) === app.account.id)
+        : null;
+      if (!presence) {
         hidePresence();
-        app.status = presence?.userPresenceType === 2 ? "Game hidden by Roblox privacy settings" : "Not playing a visible game";
+        app.presenceProbe = "No matching userPresences entry";
+        app.status = "Roblox API returned no presence record";
+        return;
+      }
+
+      const presenceType = Number(presence.userPresenceType);
+      const universeId = Number(presence.universeId);
+      const placeId = Number(presence.placeId || presence.rootPlaceId);
+      const names = { 0: "Offline", 1: "Online", 2: "In game", 3: "In Studio", 4: "Invisible" };
+      const knownType = Number.isInteger(presenceType) && Object.prototype.hasOwnProperty.call(names, presenceType);
+      const typeLabel = knownType ? names[presenceType] : "Unknown";
+      const hasUniverse = Number.isSafeInteger(universeId) && universeId > 0;
+      const hasPlace = Number.isSafeInteger(placeId) && placeId > 0;
+      // Only presence type and ID availability are shown. No private game/location is logged.
+      app.presenceProbe = `type=${Number.isFinite(presenceType) ? presenceType : "?"} (${typeLabel}) · universe=${hasUniverse ? "available" : "unavailable"} · place=${hasPlace ? "available" : "unavailable"}`;
+
+      if (presenceType !== 2) {
+        hidePresence();
+        app.status = presenceType === 0 ? "Roblox reports offline or hidden to public API"
+          : presenceType === 1 ? "Roblox reports online, but not in a game"
+          : presenceType === 3 ? "Roblox reports Studio, not a game"
+          : presenceType === 4 ? "Roblox presence is hidden"
+          : "Roblox returned an unknown presence type";
+        return;
+      }
+      if (!hasUniverse) {
+        hidePresence();
+        app.status = "Roblox reports in-game, but game ID is unavailable";
         return;
       }
 
@@ -306,6 +337,7 @@
       if (!isCurrent(gen, key)) return;
       hidePresence();
       app.status = "Roblox connection error";
+      app.presenceProbe = "Request failed";
       app.error = err?.message || String(err);
       logError("RobloxRPC refresh failed", err);
     } finally {
@@ -386,11 +418,14 @@
       button("Save and check presence", () => setValidation(applyConfig(identity, showUsername, showElapsed, useLinkedRoblox))),
       validation ? label(validation, 12, "#fca5a5") : null,
       label("Status: " + app.status, 13, "#93c5fd"),
+      label("Presence API diagnostics: " + app.presenceProbe, 12, "#fde68a"),
+      label("Codes: 0=offline/hidden, 1=online, 2=in game, 3=studio", 12, "#bdbdc5"),
       label("Discord connection: " + app.linkedConnectionStatus, 12, "#bdbdc5"),
       app.accountSource ? label("Identity source: " + app.accountSource, 12, "#bdbdc5") : null,
       app.error ? label("Details: " + app.error, 12, "#fca5a5") : null,
       app.account ? label("Roblox account: @" + app.account.name + " (ID: " + app.account.id + ")", 12, "#bdbdc5") : null,
-      app.lastCheck ? label("Last check: " + new Date(app.lastCheck).toLocaleTimeString(), 12, "#bdbdc5") : null,
+      app.lastAttempt ? label("Last attempt: " + new Date(app.lastAttempt).toLocaleTimeString(), 12, "#bdbdc5") : null,
+      app.lastCheck ? label("Last successful presence reply: " + new Date(app.lastCheck).toLocaleTimeString(), 12, "#bdbdc5") : null,
       label("Checks every 60 seconds while Discord is running. Game visibility follows Roblox privacy. Playtime starts at detection. The Discord mobile connection module may not be exposed on this build.", 12, "#bdbdc5"),
       label("Note: the activity appears on your Discord profile when your client supports LOCAL_ACTIVITY_UPDATE. The View Game button is visible to others where supported.", 12, "#bdbdc5")
     );
