@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   /*
-   * RobloxRPC Mobile v0.3.1 (Xay Edition — polished settings)
+   * RobloxRPC Mobile v0.3.2 (Xay Edition — image modes and proxy fallback)
    * Independent, opt-in, read-only integration with public Roblox APIs.
    * Requires a Vendetta-compatible runtime and Discord's LOCAL_ACTIVITY_UPDATE.
    * Does not read, transmit, or store Discord/Roblox credentials.
@@ -14,6 +14,11 @@
   const PRESENCE_API = "https://presence.roblox.com";
   const GAMES_API = "https://games.roblox.com";
   const THUMBNAILS_API = "https://thumbnails.roblox.com";
+  // Static original fallback artwork, uploaded alongside this plugin on GitHub Pages.
+  const FALLBACK_IMAGE = "https://theusdev-pixel.github.io/robloxrpc-mobile/roblox-fallback.png";
+  // Same public asset application used by Endcord's own CustomRPC implementation.
+  const IMAGE_ASSET_APPLICATION = "1108588077900898414";
+  const externalCache = new Map();
 
   const app = {
     enabled: false,
@@ -34,6 +39,7 @@
     lastAttempt: 0,
     presenceProbe: "Not checked",
     imageStatus: "Not checked",
+    imageSource: "None",
   };
 
   function apiRef() {
@@ -58,7 +64,9 @@
       useLinkedRoblox: data.useLinkedRoblox !== false,
       showUsername: data.showUsername !== false,
       showElapsed: data.showElapsed !== false,
-      showGameIcon: data.showGameIcon !== false,
+      // Preserve the old toggle preference for users upgrading from 0.3.1.
+      imageMode: ["auto", "fallback", "custom", "none"].includes(data.imageMode)
+        ? data.imageMode : data.showGameIcon === false ? "none" : (data.customImageUrl ? "custom" : "auto"),
       customImageUrl: String(data.customImageUrl || "").trim(),
       showViewGame: data.showViewGame !== false,
       rpcTitle: String(data.rpcTitle || "Roblox").trim().slice(0, 64),
@@ -93,6 +101,7 @@
     app.startedAt = null;
     app.gameInfo = null;
     app.imageStatus = "No active game";
+    app.imageSource = "None";
     activityUpdate(null);
   }
 
@@ -241,21 +250,76 @@
     return value;
   }
 
-  function gameActivity(account, game, options) {
+  function imageCandidates(game, options) {
+    const custom = /^https:\/\/\S{1,500}$/i.test(options.customImageUrl) ? options.customImageUrl : null;
+    const auto = /^https:\/\/\S{1,500}$/i.test(game?.imageUrl || "") ? game.imageUrl : null;
+    if (options.imageMode === "none") return [];
+    if (options.imageMode === "fallback") return [{ url: FALLBACK_IMAGE, label: "Roblox fallback" }];
+    if (options.imageMode === "custom") return [
+      ...(custom ? [{ url: custom, label: "Custom URL" }] : []),
+      { url: FALLBACK_IMAGE, label: "Roblox fallback" },
+    ];
+    return [
+      ...(auto ? [{ url: auto, label: "Roblox game art" }] : []),
+      { url: FALLBACK_IMAGE, label: "Roblox fallback" },
+    ];
+  }
+
+  // Convert an HTTPS image URL into Discord's 'mp:' external asset format.
+  // Uses the *existing Discord client HTTP module*, like Endcord CustomRPC.
+  // We never access or store account tokens or connection access tokens.
+  async function discordExternalImage(url) {
+    if (externalCache.has(url)) return externalCache.get(url);
+    const metro = apiRef().metro;
+    const http = metro?.findByProps?.("getAPIBaseURL", "get");
+    if (!http || typeof http.post !== "function") throw new Error("Discord HTTP image proxy unavailable");
+    const response = await http.post({
+      url: `/applications/${IMAGE_ASSET_APPLICATION}/external-assets`,
+      body: { urls: [url] }, oldFormErrors: true,
+    });
+    const item = (response?.body ?? response)?.[0];
+    const path = item?.external_asset_path;
+    if (typeof path !== "string" || !path) throw new Error("Discord did not return an image asset");
+    const result = `mp:${path.replace(/^https:\/\/media\.discordapp\.net\//, "")}`;
+    externalCache.set(url, result);
+    return result;
+  }
+
+  async function resolveArtwork(game, options) {
+    const candidates = imageCandidates(game, options);
+    if (!candidates.length) {
+      app.imageStatus = "Disabled in settings";
+      app.imageSource = "None";
+      return null;
+    }
+    for (const candidate of candidates) {
+      try {
+        const asset = await discordExternalImage(candidate.url);
+        app.imageStatus = `${candidate.label} processed by Discord proxy (display unverified)`;
+        app.imageSource = candidate.label;
+        return asset;
+      } catch (error) {
+        logError(`${candidate.label} image proxy failed`, error);
+      }
+    }
+    // Compatibility with clients that accept ordinary HTTPS assets directly.
+    // The client can still ignore it, so never claim the image is actually visible.
+    const fallback = candidates[candidates.length - 1];
+    app.imageSource = fallback.label;
+    app.imageStatus = `${fallback.label} HTTPS submitted; proxy unavailable (display unverified)`;
+    return fallback.url;
+  }
+
+  function gameActivity(account, game, options, picture) {
     const buttons = options.showViewGame && game.placeId ? ["View Game"] : undefined;
     const gameUrl = game.placeId ? `https://www.roblox.com/games/${game.placeId}/` : null;
-    // A custom HTTPS URL takes priority. When none is provided, use Roblox's game icon.
-    const customImage = /^https:\/\/\S{1,500}$/i.test(options.customImageUrl) ? options.customImageUrl : null;
-    const picture = customImage || (options.showGameIcon ? game.imageUrl : null);
     const defaultState = options.showUsername ? `Player: @${account.name}` : "Playing on Roblox";
     const state = options.customState ? options.customState
       .replace(/\{game\}/gi, game.name)
       .replace(/\{user\}/gi, options.showUsername ? account.name : "Roblox player")
       .slice(0, 128) : defaultState;
-    app.imageStatus = picture ? (customImage ? "Custom image selected" : "Roblox game icon selected")
-      : options.showGameIcon ? "Game icon unavailable" : "Image disabled";
     return {
-      application_id: "0",
+      application_id: picture?.startsWith("mp:") ? IMAGE_ASSET_APPLICATION : "0",
       name: options.rpcTitle || "Roblox",
       type: 0,
       flags: 1,
@@ -266,6 +330,14 @@
       buttons,
       metadata: buttons ? { button_urls: [gameUrl] } : undefined,
     };
+  }
+
+  async function sendGameActivity(account, game, options) {
+    const generation = app.generation;
+    const universe = app.gameUniverseId;
+    const picture = await resolveArtwork(game, options);
+    if (!app.enabled || generation !== app.generation || universe !== app.gameUniverseId) return;
+    activityUpdate(gameActivity(account, game, options, picture));
   }
 
   function isCurrent(gen, key) {
@@ -361,7 +433,7 @@
       const game = await getGame(universeId, presence.placeId || presence.rootPlaceId, presence.lastLocation);
       if (!isCurrent(gen, key)) return;
       app.gameInfo = game;
-      activityUpdate(gameActivity(app.account, game, options));
+      await sendGameActivity(app.account, game, options);
       app.status = `Playing: ${game.name} (${selected.source === "linked" ? "linked" : "manual"})`;
     } catch (err) {
       if (!isCurrent(gen, key)) return;
@@ -389,7 +461,7 @@
     data.showUsername = Boolean(showUsername);
     data.showElapsed = Boolean(showElapsed);
     data.useLinkedRoblox = Boolean(useLinkedRoblox);
-    data.showGameIcon = Boolean(appearance.showGameIcon);
+    data.imageMode = ["auto", "fallback", "custom", "none"].includes(appearance.imageMode) ? appearance.imageMode : "auto";
     data.customImageUrl = String(appearance.customImageUrl || "").trim();
     data.showViewGame = Boolean(appearance.showViewGame);
     data.rpcTitle = String(appearance.rpcTitle || "Roblox").trim().slice(0, 64);
@@ -402,7 +474,7 @@
       app.gameCache.clear();
       hidePresence();
     } else if (app.gameInfo && app.account) {
-      activityUpdate(gameActivity(app.account, app.gameInfo, config()));
+      void sendGameActivity(app.account, app.gameInfo, config());
     }
     app.requestBusy = false;
     refresh();
@@ -423,7 +495,7 @@
     const [useLinkedRoblox, setUseLinkedRoblox] = useState(initial.useLinkedRoblox);
     const [showUsername, setShowUsername] = useState(initial.showUsername);
     const [showElapsed, setShowElapsed] = useState(initial.showElapsed);
-    const [showGameIcon, setShowGameIcon] = useState(initial.showGameIcon);
+    const [imageMode, setImageMode] = useState(initial.imageMode);
     const [customImageUrl, setCustomImageUrl] = useState(initial.customImageUrl);
     const [showViewGame, setShowViewGame] = useState(initial.showViewGame);
     const [rpcTitle, setRpcTitle] = useState(initial.rpcTitle);
@@ -489,6 +561,22 @@
         thumbColor: value ? "#E8E2FF" : "#C1C1C9",
       }),
     );
+    const modeChoice = (mode, title, hint) => h(Pressable, {
+      onPress: () => { setImageMode(mode); setFeedback(""); },
+      accessibilityRole: "radio", accessibilityState: { checked: imageMode === mode },
+      style: {
+        borderWidth: 1, borderColor: imageMode === mode ? color.purple : color.stroke,
+        backgroundColor: imageMode === mode ? "#302A52" : color.mutedSurface,
+        paddingHorizontal: 12, paddingVertical: 11, borderRadius: 12, marginTop: 8,
+        flexDirection: "row", alignItems: "center",
+      },
+    },
+      h(View, { style: { flex: 1 } },
+        tx(title, { fontSize: 13, fontWeight: "800" }),
+        tx(hint, { fontSize: 11, color: color.muted, marginTop: 3 }),
+      ),
+      tx(imageMode === mode ? "◉" : "○", { color: imageMode === mode ? color.purple : color.muted, fontSize: 22 }),
+    );
     const line = () => h(View, { style: { height: 1, backgroundColor: color.stroke, marginVertical: 7 } });
     const metric = (caption, value, valueColor) => h(View, {
       style: { paddingVertical: 6, flexDirection: "row", alignItems: "flex-start" },
@@ -504,9 +592,10 @@
       ? customState.trim().replace(/\{game\}/gi, activeGame)
         .replace(/\{user\}/gi, showUsername ? activeUser : "Roblox player")
       : (showUsername ? `Player: @${activeUser}` : "Playing on Roblox");
-    const previewImage = /^https:\/\/\S{1,500}$/i.test(customImageUrl.trim())
-      ? customImageUrl.trim()
-      : (showGameIcon ? app.gameInfo?.imageUrl : null);
+    const previewImage = imageMode === "none" ? null : imageMode === "fallback"
+      ? FALLBACK_IMAGE : imageMode === "custom"
+        ? (/^https:\/\/\S{1,500}$/i.test(customImageUrl.trim()) ? customImageUrl.trim() : FALLBACK_IMAGE)
+        : (app.gameInfo?.imageUrl || FALLBACK_IMAGE);
     let elapsed = "Timer starts when a game is detected";
     if (showElapsed && hasGame && app.startedAt) {
       const seconds = Math.max(0, Math.floor((Date.now() - app.startedAt) / 1000));
@@ -516,7 +605,7 @@
 
     const save = () => {
       const error = applyConfig(identity, showUsername, showElapsed, useLinkedRoblox, {
-        showGameIcon, customImageUrl, showViewGame, rpcTitle, customState,
+        imageMode, customImageUrl, showViewGame, rpcTitle, customState,
       });
       setFeedback(error ? `Error: ${error}` : "Settings saved. Checking Roblox presence…");
     };
@@ -542,7 +631,7 @@
         h(View, { style: {
           paddingHorizontal: 10, paddingVertical: 7, borderRadius: 20,
           backgroundColor: color.mutedSurface,
-        } }, tx("v0.3.1", { fontSize: 11, fontWeight: "800", color: color.purple })),
+        } }, tx("v0.3.2", { fontSize: 11, fontWeight: "800", color: color.purple })),
       ),
       tx("Make your Roblox activity look exactly how you want on Discord.", {
         color: color.muted, fontSize: 13, lineHeight: 19, marginTop: 8,
@@ -635,10 +724,17 @@
         toggle("Show Roblox username", "Display your username on your activity.", showUsername, setShowUsername),
         toggle("Show elapsed time", "Start counting from the first game detection.", showElapsed, setShowElapsed),
         line(),
-        toggle("Automatic game icon", "Use the artwork from Roblox when available.", showGameIcon, setShowGameIcon),
-        input("Custom image URL", customImageUrl, setCustomImageUrl,
-          "Optional HTTPS image. Overrides the automatic game icon.",
-          "https://example.com/cover.png", 500, { keyboardType: "url" }),
+        tx("RPC artwork", { fontSize: 13, fontWeight: "800", marginTop: 8 }),
+        tx("Select an image mode. The Discord client may still ignore external artwork.", {
+          fontSize: 11, color: color.muted, marginTop: 4, lineHeight: 17,
+        }),
+        modeChoice("auto", "Auto game image", "Game artwork, then the Roblox fallback if needed."),
+        modeChoice("fallback", "Roblox fallback logo", "Always use the bundled purple Roblox-style logo."),
+        modeChoice("custom", "Custom image URL", "Your HTTPS image, falling back when unavailable."),
+        modeChoice("none", "No image", "Text-only Rich Presence."),
+        imageMode === "custom" ? input("Custom HTTPS image", customImageUrl, setCustomImageUrl,
+          "Public HTTPS PNG/JPG image. No tokens or private links.",
+          "https://example.com/cover.png", 500, { keyboardType: "url" }) : null,
         line(),
         toggle("View Game button", "Link to the experience's public Roblox page.", showViewGame, setShowViewGame),
       ),
@@ -682,6 +778,8 @@
           metric("Status", app.status),
           metric("Discord connection", app.linkedConnectionStatus),
           metric("RPC image", app.imageStatus),
+          metric("Image mode", config().imageMode),
+          metric("Image source", app.imageSource),
           metric("User ID", app.account ? String(app.account.id) : "Not available"),
           metric("Last attempt", app.lastAttempt ? new Date(app.lastAttempt).toLocaleTimeString() : "Not checked"),
           metric("Last success", app.lastCheck ? new Date(app.lastCheck).toLocaleTimeString() : "Not checked"),
