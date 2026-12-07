@@ -1,14 +1,16 @@
 (() => {
   "use strict";
   /*
-   * RobloxRPC Mobile v0.3.2 (Xay Edition — image modes and proxy fallback)
+   * RobloxRPC Mobile v0.3.3 (Xay Edition — background-friendly 5s polling)
    * Independent, opt-in, read-only integration with public Roblox APIs.
    * Requires a Vendetta-compatible runtime and Discord's LOCAL_ACTIVITY_UPDATE.
    * Does not read, transmit, or store Discord/Roblox credentials.
    */
 
   const SOURCE = "robloxrpc:mobile";
-  const CHECK_EVERY_MS = 60000;
+  const CHECK_EVERY_MS = 5000;
+  const RATE_LIMIT_BACKOFF_MS = 60000;
+  const MAX_BACKOFF_MS = 300000;
   const REQUEST_TIMEOUT_MS = 14000;
   const USER_API = "https://users.roblox.com";
   const PRESENCE_API = "https://presence.roblox.com";
@@ -40,6 +42,9 @@
     presenceProbe: "Not checked",
     imageStatus: "Not checked",
     imageSource: "None",
+    cooldownUntil: 0,
+    rateLimitCount: 0,
+    lastPublished: "",
   };
 
   function apiRef() {
@@ -102,6 +107,7 @@
     app.gameInfo = null;
     app.imageStatus = "No active game";
     app.imageSource = "None";
+    app.lastPublished = "";
     activityUpdate(null);
   }
 
@@ -337,7 +343,13 @@
     const universe = app.gameUniverseId;
     const picture = await resolveArtwork(game, options);
     if (!app.enabled || generation !== app.generation || universe !== app.gameUniverseId) return;
-    activityUpdate(gameActivity(account, game, options, picture));
+    const nextActivity = gameActivity(account, game, options, picture);
+    const signature = JSON.stringify(nextActivity);
+    // Avoid dispatching the same presence every five seconds. Discord advances
+    // the elapsed timer from the timestamp already published.
+    if (signature !== app.lastPublished && activityUpdate(nextActivity)) {
+      app.lastPublished = signature;
+    }
   }
 
   function isCurrent(gen, key) {
@@ -347,7 +359,7 @@
   }
 
   async function refresh() {
-    if (!app.enabled || app.requestBusy) return;
+    if (!app.enabled || app.requestBusy || Date.now() < app.cooldownUntil) return;
     const options = config();
     const selected = chooseIdentity(options);
     const identity = selected.identity;
@@ -388,6 +400,8 @@
         body: JSON.stringify({ userIds: [app.account.id] }),
       });
       if (!isCurrent(gen, key)) return;
+      app.cooldownUntil = 0;
+      app.rateLimitCount = 0;
       app.lastCheck = Date.now();
       const presence = Array.isArray(result?.userPresences)
         ? result.userPresences.find(item => Number(item?.userId) === app.account.id)
@@ -437,10 +451,21 @@
       app.status = `Playing: ${game.name} (${selected.source === "linked" ? "linked" : "manual"})`;
     } catch (err) {
       if (!isCurrent(gen, key)) return;
-      hidePresence();
-      app.status = "Roblox connection error";
-      app.presenceProbe = "Request failed";
-      app.error = err?.message || String(err);
+      const message = err?.message || String(err);
+      const rateLimited = /429|rate limit/i.test(message);
+      if (rateLimited) {
+        app.rateLimitCount += 1;
+        const delay = Math.min(MAX_BACKOFF_MS, RATE_LIMIT_BACKOFF_MS * Math.pow(2, Math.min(3, app.rateLimitCount - 1)));
+        app.cooldownUntil = Date.now() + delay;
+        app.status = `Roblox rate limit — retry in ${Math.ceil(delay / 1000)}s`;
+      } else {
+        app.cooldownUntil = Date.now() + 15000;
+        app.status = "Roblox connection error (retry in 15s)";
+      }
+      // Preserve the last visible activity through transient network errors;
+      // hiding it would make the status flicker on mobile connections.
+      app.presenceProbe = rateLimited ? "Rate limited (automatic backoff)" : "Request failed";
+      app.error = message;
       logError("RobloxRPC refresh failed", err);
     } finally {
       app.requestBusy = false;
@@ -472,6 +497,8 @@
       app.account = null;
       app.accountSource = "";
       app.gameCache.clear();
+      app.cooldownUntil = 0;
+      app.rateLimitCount = 0;
       hidePresence();
     } else if (app.gameInfo && app.account) {
       void sendGameActivity(app.account, app.gameInfo, config());
@@ -631,7 +658,7 @@
         h(View, { style: {
           paddingHorizontal: 10, paddingVertical: 7, borderRadius: 20,
           backgroundColor: color.mutedSurface,
-        } }, tx("v0.3.2", { fontSize: 11, fontWeight: "800", color: color.purple })),
+        } }, tx("v0.3.3", { fontSize: 11, fontWeight: "800", color: color.purple })),
       ),
       tx("Make your Roblox activity look exactly how you want on Discord.", {
         color: color.muted, fontSize: 13, lineHeight: 19, marginTop: 8,
@@ -797,7 +824,7 @@
         tx("RobloxRPC Mobile • Open source • Unofficial", {
           fontSize: 11, color: color.muted, textAlign: "center", marginTop: 7,
         }),
-        tx("Only public Roblox presence is used. Android may pause updates in the background.", {
+        tx("Checks every 5s while Endcord runs. Android may pause or stop background updates. Rate limits trigger automatic cooldown.", {
           fontSize: 11, color: color.muted, textAlign: "center", marginTop: 10,
           lineHeight: 16,
         }),
@@ -811,6 +838,9 @@
       app.enabled = true;
       app.generation++;
       app.status = "Starting…";
+      app.cooldownUntil = 0;
+      app.rateLimitCount = 0;
+      app.lastPublished = "";
       refresh();
       app.timer = setInterval(refresh, CHECK_EVERY_MS);
     },
@@ -820,6 +850,8 @@
       if (app.timer) clearInterval(app.timer);
       app.timer = null;
       app.requestBusy = false;
+      app.cooldownUntil = 0;
+      app.rateLimitCount = 0;
       hidePresence();
       app.status = "Disabled";
     },
